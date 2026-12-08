@@ -1,6 +1,6 @@
 // Service worker: щоб застосунок відкривався без інтернету.
 // Стратегія: спершу мережа (щоб оновлення приходили одразу), якщо немає — з кешу.
-const CACHE = 'sonya-v2';
+const CACHE = 'sonya-v3';
 const SHELL = [
   './',
   './index.html',
@@ -31,11 +31,16 @@ self.addEventListener('activate', e => {
   );
 });
 
+self.addEventListener('message', e => {
+  if (e.data === 'skipWaiting') self.skipWaiting();
+});
+
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // cache: 'no-cache' — завжди питаємо сервер про свіжу версію (а не беремо стару з кешу браузера)
+    fetch(e.request, { cache: 'no-cache' })
       .then(res => {
         if (res.ok) {
           const copy = res.clone();

@@ -3,6 +3,8 @@ import * as foods from './foods.js';
 import * as off from './off.js';
 import { startScanner, decodeImageFile } from './scanner.js';
 
+export const APP_VERSION = '1.2';
+
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
   name: 'Сонечко',
@@ -166,8 +168,8 @@ function ring(eaten, goal) {
   const over = eaten > goal;
   return `<svg width="140" height="140" viewBox="0 0 160 160" role="img" aria-label="З'їдено ${Math.round(eaten)} з ${goal} ккал">
     <circle cx="80" cy="80" r="66" fill="none" stroke="#FFE6DA" stroke-width="16"/>
-    <circle cx="80" cy="80" r="66" fill="none" stroke="${over ? '#C9779A' : 'var(--accent)'}" stroke-width="16" stroke-linecap="round"
-      stroke-dasharray="${(ratio * C).toFixed(1)} ${C}" transform="rotate(-90 80 80)" class="ring-bar"/>
+    ${ratio > 0 ? '' : '<!--'}<circle cx="80" cy="80" r="66" fill="none" stroke="${over ? '#C9779A' : 'var(--accent)'}" stroke-width="16" stroke-linecap="round"
+      stroke-dasharray="${(ratio * C).toFixed(1)} ${C}" transform="rotate(-90 80 80)" class="ring-bar"/>${ratio > 0 ? '' : '-->'}
   </svg>`;
 }
 
@@ -761,7 +763,7 @@ function viewSettings() {
       <button class="main-btn soft-bg" data-act="export">Зберегти копію у файл</button>
       <label class="main-btn soft-bg file-btn">Відновити з файлу<input type="file" accept="application/json,.json" data-act-change="import" hidden></label>
     </section>
-    <p class="muted small center about">Дані про продукти: вбудована база та Open Food Facts (openfoodfacts.org, ODbL).<br>Зроблено з любовʼю для Соні 💛</p>
+    <p class="muted small center about">Дані про продукти: вбудована база та Open Food Facts (openfoodfacts.org, ODbL).<br>Зроблено з любовʼю для Соні 💛<br>Версія ${APP_VERSION}</p>
   </main>`;
 }
 
@@ -1107,9 +1109,70 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// ---------- Потягни вниз, щоб оновити ----------
+async function refreshApp() {
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+  } catch (e) { /* все одно перезавантажуємо */ }
+  location.reload();
+}
+
+(function pullToRefresh() {
+  const ptr = document.createElement('div');
+  ptr.id = 'ptr';
+  ptr.innerHTML = `<span class="ptr-icon">${ICON.repeat}</span><span class="ptr-text">Потягни, щоб оновити</span>`;
+  document.body.appendChild(ptr);
+  const LIMIT = 80;
+  let startY = null, dy = 0, busy = false;
+  const allowed = () => !busy && window.scrollY <= 0 && !$('#sheet').classList.contains('open') && currentRoute().name !== 'scan';
+  document.addEventListener('touchstart', e => {
+    startY = allowed() && e.touches.length === 1 ? e.touches[0].clientY : null;
+    dy = 0;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (startY == null) return;
+    dy = e.touches[0].clientY - startY;
+    if (dy <= 0 || window.scrollY > 0) { ptr.style.transform = ''; ptr.classList.remove('show'); return; }
+    const d = Math.min(dy * 0.5, LIMIT + 20);
+    ptr.classList.add('show');
+    ptr.style.transform = `translate(-50%, ${d}px)`;
+    ptr.querySelector('.ptr-icon').style.transform = `rotate(${d * 3}deg)`;
+    ptr.querySelector('.ptr-text').textContent = d >= LIMIT ? 'Відпусти, щоб оновити' : 'Потягни, щоб оновити';
+  }, { passive: true });
+  document.addEventListener('touchend', () => {
+    if (startY == null) return;
+    const d = Math.min(dy * 0.5, LIMIT + 20);
+    startY = null;
+    if (d >= LIMIT) {
+      busy = true;
+      ptr.classList.add('spin');
+      ptr.querySelector('.ptr-text').textContent = 'Оновлюю…';
+      refreshApp();
+    } else {
+      ptr.classList.remove('show');
+      ptr.style.transform = '';
+    }
+  }, { passive: true });
+})();
+
 (async function start() {
   try { await store.loadAll(); } catch (e) { console.error(e); }
   state.lastSeenDay = dateKey();
   render();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+    // Коли приходить нова версія — тихо перезавантажуємо один раз.
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || state.sheet || currentRoute().name === 'scan' || state.formDirty) return;
+      reloaded = true;
+      location.reload();
+    });
+  }
 })();
