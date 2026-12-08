@@ -294,3 +294,27 @@ h2 { font-size: 18px; font-weight: 800; }
 .ptr-icon { display: inline-flex; }
 #ptr.spin .ptr-icon { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Вага */
+.weight-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.w-now { font-size: 34px; font-weight: 900; line-height: 1.1; }
+.chart-card { display: flex; flex-direction: column; gap: 10px; }
+.range-chips { gap: 6px; }
+.chart-wrap { position: relative; touch-action: pan-y; }
+#wchart { display: block; margin: 0 auto; overflow: visible; }
+#wchart .grid { stroke: #F3E1D9; stroke-width: 1; }
+#wchart .axis { fill: var(--muted); font-size: 11px; font-weight: 700; font-family: inherit; }
+#wchart .wline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#wchart .wdot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+#wchart .wdot.last { fill: var(--accent-dark); }
+#wchart .goal-line { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 5; }
+#wchart .cross { stroke: var(--muted); stroke-width: 1; }
+.chart-tip {
+  position: absolute; top: -6px; width: 140px; text-align: center; background: var(--text); color: #fff;
+  border-radius: 14px; padding: 6px 8px; font-size: 14px; pointer-events: none;
+}
+.chart-tip .muted { color: #F3D5CB; }
+.w-list .entry-meta .w-val { color: var(--text); }
+.date-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 800; }
+.date-row input { height: 44px; border-radius: 14px; border: 2px solid #F6DCD1; background: var(--bg); padding: 0 12px; font-size: 16px; }
+.hint-btns { display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; }

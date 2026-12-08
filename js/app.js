@@ -3,7 +3,7 @@ import * as foods from './foods.js';
 import * as off from './off.js';
 import { startScanner, decodeImageFile } from './scanner.js';
 
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.4';
 
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
@@ -182,6 +182,15 @@ function macroBar(label, val, goal, color, bg) {
   </div>`;
 }
 
+function backupNag() {
+  const DAY = 1000 * 60 * 60 * 24;
+  const last = Math.max(store.get('lastBackup', 0), store.get('backupNag', 0));
+  const hasData = store.keys().filter(k => k.startsWith('day:')).length >= 5;
+  if (!hasData) return false;
+  if (!store.get('firstSeen', 0)) store.set('firstSeen', Date.now());
+  return Date.now() - Math.max(last, store.get('firstSeen', 0)) > 14 * DAY;
+}
+
 function isStandalone() {
   return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 }
@@ -233,6 +242,11 @@ function viewToday() {
       <button class="icon-btn" data-act="hide-install" aria-label="Сховати">${ICON.close}</button>
     </div>` : ''}
 
+    ${backupNag() ? `<div class="card hint">
+      <div><b>Час зберегти копію даних</b><br><span class="small">Щоб нічого не загубилось при зміні телефона.</span></div>
+      <div class="hint-btns"><button class="pill-btn accent-bg" data-act="export">Зберегти</button><button class="text-btn small" data-act="backup-later">Пізніше</button></div>
+    </div>` : ''}
+
     <section class="card summary">
       <div class="summary-top">
         <div class="ring">
@@ -274,7 +288,7 @@ function tabBar(active) {
     ${tab('recipes', '#/soon/recipes', ICON.bowl, 'Рецепти')}
     <a href="#/scan/${mealByTime()}" class="tab-scan" aria-label="Сканувати штрих-код"><span>${ICON.scan}</span></a>
     ${tab('plan', '#/soon/plan', ICON.cal, 'План')}
-    ${tab('weight', '#/soon/weight', ICON.chart, 'Вага')}
+    ${tab('weight', '#/weight', ICON.chart, 'Вага')}
   </nav>`;
 }
 
@@ -866,6 +880,154 @@ function readGoalForm(form) {
   };
 }
 
+// ---------- Вага ----------
+const RANGES = [['week', 'Тиждень', 7], ['month', 'Місяць', 31], ['3m', '3 місяці', 92], ['year', 'Рік', 366], ['all', 'Усе', 0]];
+
+function weights() { return store.get('weights', {}); }
+function weightList() {
+  return Object.entries(weights()).map(([d, kg]) => ({ d, kg })).sort((a, b) => a.d < b.d ? -1 : 1);
+}
+function kgText(x) { return `${fmt(x)} кг`; }
+function shortDate(k) { const d = keyToDate(k); return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`; }
+
+function weightChart(points, goal) {
+  const W = Math.min(window.innerWidth - 32, 488) - 32;
+  const H = 210, padL = 40, padR = 12, padT = 14, padB = 28;
+  if (!points.length) return `<div class="empty">Тут зʼявиться графік, щойно ти запишеш вагу.</div>`;
+  const t0 = keyToDate(points[0].d).getTime();
+  const t1 = keyToDate(points[points.length - 1].d).getTime();
+  const span = Math.max(t1 - t0, 1000 * 60 * 60 * 24);
+  let lo = Math.min(...points.map(p => p.kg)), hi = Math.max(...points.map(p => p.kg));
+  if (goal) { lo = Math.min(lo, goal); hi = Math.max(hi, goal); }
+  const pad = Math.max(0.5, (hi - lo) * 0.15);
+  lo = Math.floor((lo - pad) * 2) / 2; hi = Math.ceil((hi + pad) * 2) / 2;
+  const x = t => padL + (points.length === 1 ? (W - padL - padR) / 2 : ((t - t0) / span) * (W - padL - padR));
+  const y = v => padT + (1 - (v - lo) / (hi - lo)) * (H - padT - padB);
+  const step = [0.5, 1, 2, 5, 10].find(s => (hi - lo) / s <= 4) || 10;
+  let grid = '';
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
+    grid += `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${padL - 6}" y="${y(v) + 4}" class="axis" text-anchor="end">${fmt(v)}</text>`;
+  }
+  const xs = points.map(p => ({ ...p, cx: x(keyToDate(p.d).getTime()), cy: y(p.kg) }));
+  const labelIdx = xs.length === 1 ? [0] : [0, xs.length - 1];
+  const xLabels = labelIdx.map((i, j) => `<text x="${xs[i].cx}" y="${H - 8}" class="axis" text-anchor="${xs.length === 1 ? 'middle' : (j === 0 ? 'start' : 'end')}">${shortDate(xs[i].d)}</text>`).join('');
+  const line = xs.length > 1 ? `<polyline points="${xs.map(p => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ')}" class="wline"/>` : '';
+  const dots = xs.length <= 60 ? xs.map(p => `<circle cx="${p.cx}" cy="${p.cy}" r="4.5" class="wdot"/>`).join('') : '';
+  const last = xs[xs.length - 1];
+  const goalLine = goal ? `<line x1="${padL}" x2="${W - padR}" y1="${y(goal)}" y2="${y(goal)}" class="goal-line"/><text x="${W - padR}" y="${y(goal) - 6}" class="axis" text-anchor="end">ціль ${fmt(goal)}</text>` : '';
+  state.chartPts = xs;
+  return `<div class="chart-wrap">
+    <svg id="wchart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Графік ваги: від ${kgText(points[0].kg)} до ${kgText(last.kg)}">
+      ${grid}${goalLine}${line}${dots}
+      <circle cx="${last.cx}" cy="${last.cy}" r="6" class="wdot last"/>
+      ${xLabels}
+      <g id="wtip" style="display:none"><line class="cross" y1="${padT}" y2="${H - padB}"/><circle r="6" class="wdot last"/></g>
+    </svg>
+    <div class="chart-tip" id="wtip-box" hidden></div>
+  </div>`;
+}
+
+function chartHover(clientX) {
+  const svg = $('#wchart');
+  const pts = state.chartPts;
+  if (!svg || !pts || !pts.length) return;
+  const r = svg.getBoundingClientRect();
+  const px = clientX - r.left;
+  let best = pts[0];
+  for (const p of pts) if (Math.abs(p.cx - px) < Math.abs(best.cx - px)) best = p;
+  const g = $('#wtip');
+  g.style.display = '';
+  g.querySelector('line').setAttribute('x1', best.cx); g.querySelector('line').setAttribute('x2', best.cx);
+  g.querySelector('circle').setAttribute('cx', best.cx); g.querySelector('circle').setAttribute('cy', best.cy);
+  const box = $('#wtip-box');
+  box.hidden = false;
+  box.innerHTML = `<b>${kgText(best.kg)}</b><br><span class="muted small b">${fullDate(best.d)}</span>`;
+  box.style.left = Math.max(0, Math.min(best.cx - 70, r.width - 140)) + 'px';
+}
+
+function viewWeight() {
+  const all = weightList();
+  const range = RANGES.find(r => r[0] === (state.wRange || 'month')) || RANGES[1];
+  const from = range[2] ? shiftKey(dateKey(), -range[2] + 1) : '0000';
+  const pts = all.filter(p => p.d >= from);
+  const goal = store.get('weightGoal', null);
+  const last = all[all.length - 1];
+  let change = '';
+  if (pts.length > 1) {
+    const diff = foods.round1(pts[pts.length - 1].kg - pts[0].kg);
+    change = diff === 0 ? 'без змін' : `${diff > 0 ? '+' : '−'}${fmt(Math.abs(diff))} кг`;
+  }
+  const rows = all.slice().reverse().slice(0, 60).map((p, i, arr) => {
+    const prev = arr[i + 1];
+    const diff = prev ? foods.round1(p.kg - prev.kg) : null;
+    return `<button class="entry" data-act="weight-edit" data-d="${p.d}">
+      <span class="entry-name">${fullDate(p.d)}</span>
+      <span class="entry-meta"><b class="w-val">${kgText(p.kg)}</b>${diff ? ` · ${diff > 0 ? '+' : '−'}${fmt(Math.abs(diff))}` : ''}</span>
+    </button>`;
+  }).join('');
+  return `
+  <main class="screen with-tabs">
+    <header class="top"><h1>Вага</h1></header>
+    <section class="card weight-head">
+      <div>
+        <div class="muted small b">Зараз</div>
+        <div class="w-now">${last ? kgText(last.kg) : '—'}</div>
+        <div class="muted small b">${change ? `${change} за ${range[1] === 'Усе' ? 'весь час' : range[1].toLowerCase()}` : (last ? fullDate(last.d) : 'Ще немає записів')}</div>
+      </div>
+      <button class="main-btn" data-act="weight-add">+ Записати</button>
+    </section>
+    <section class="card chart-card">
+      <div class="chips range-chips">
+        ${RANGES.map(([k, l]) => `<button class="chip small-chip ${range[0] === k ? 'on' : ''}" data-act="w-range" data-r="${k}">${l}</button>`).join('')}
+      </div>
+      ${weightChart(pts, goal)}
+      <button class="text-btn" data-act="weight-goal">${goal ? `Ціль: ${kgText(goal)}${last ? ` · ${last.kg > goal ? 'лишилось' : last.kg < goal ? 'до цілі' : 'досягнуто 🎉'} ${last.kg !== goal ? kgText(Math.abs(foods.round1(last.kg - goal))) : ''}` : ''} · змінити` : 'Поставити ціль ваги (необовʼязково)'}</button>
+    </section>
+    ${rows ? `<section class="card"><h2 class="form-title">Записи</h2><div class="entries w-list">${rows}</div></section>` : ''}
+  </main>
+  ${tabBar('weight')}`;
+}
+
+function openWeightSheet(d) {
+  const w = weights();
+  const editing = d && w[d] != null;
+  const date = d || dateKey();
+  const last = weightList().pop();
+  const val = editing ? w[d] : (last ? last.kg : '');
+  const root = $('#sheet');
+  root.innerHTML = `
+    <div class="backdrop" data-act="close-sheet"></div>
+    <form class="sheet" role="dialog" aria-modal="true" aria-label="Вага" data-form="weight" data-orig="${editing ? d : ''}">
+      <div class="handle"></div>
+      <div class="sheet-head"><h2>${editing ? 'Змінити запис' : 'Записати вагу'}</h2><button type="button" class="icon-btn" data-act="close-sheet" aria-label="Закрити">${ICON.close}</button></div>
+      <div class="stepper">
+        <button type="button" class="step" data-act="w-step" data-d="-1" aria-label="Менше">−</button>
+        <input id="wval" name="kg" inputmode="decimal" value="${val === '' ? '' : fmt(val)}" placeholder="кг" aria-label="Вага, кг">
+        <button type="button" class="step" data-act="w-step" data-d="1" aria-label="Більше">+</button>
+      </div>
+      <label class="date-row">Дата<input type="date" name="d" value="${date}" max="${dateKey()}"></label>
+      <button class="main-btn" type="submit">Зберегти</button>
+      ${editing ? '<button type="button" class="text-btn danger" data-act="weight-del">Видалити запис</button>' : ''}
+    </form>`;
+  openRoot(root);
+}
+
+function openWeightGoalSheet() {
+  const goal = store.get('weightGoal', null);
+  const root = $('#sheet');
+  root.innerHTML = `
+    <div class="backdrop" data-act="close-sheet"></div>
+    <form class="sheet" role="dialog" aria-modal="true" aria-label="Ціль ваги" data-form="weight-goal">
+      <div class="handle"></div>
+      <div class="sheet-head"><h2>Ціль ваги</h2><button type="button" class="icon-btn" data-act="close-sheet" aria-label="Закрити">${ICON.close}</button></div>
+      <div class="stepper"><input name="goal" inputmode="decimal" value="${goal ? fmt(goal) : ''}" placeholder="кг" aria-label="Ціль, кг"></div>
+      <div class="muted small center">На графіку зʼявиться пунктирна лінія.</div>
+      <button class="main-btn" type="submit">Зберегти</button>
+      ${goal ? '<button type="button" class="text-btn danger" data-act="weight-goal-del">Прибрати ціль</button>' : ''}
+    </form>`;
+  openRoot(root);
+}
+
 // ---------- Заглушки наступних етапів ----------
 function viewSoon(what) {
   const txt = {
@@ -908,6 +1070,7 @@ function render() {
   else if (r.name === 'food') app.innerHTML = viewFoodForm(r.params, r.arg.startsWith('edit/') ? r.arg.slice(5) : null);
   else if (r.name === 'settings') app.innerHTML = viewSettings();
   else if (r.name === 'goal') app.innerHTML = viewGoal();
+  else if (r.name === 'weight') app.innerHTML = viewWeight();
   else if (r.name === 'soon') app.innerHTML = viewSoon(r.arg);
   else app.innerHTML = viewToday();
   window.scrollTo(0, scrollY);
@@ -982,6 +1145,23 @@ const actions = {
   },
   'undo': () => { if (toast.undo) { toast.undo(); toast.undo = null; } $('#toast').classList.remove('show'); },
   'export': () => exportBackup(),
+  'weight-add': () => openWeightSheet(null),
+  'weight-edit': el => openWeightSheet(el.dataset.d),
+  'weight-goal': () => openWeightGoalSheet(),
+  'w-range': el => { state.wRange = el.dataset.r; render(); },
+  'w-step': el => {
+    const inp = $('#wval');
+    const v = parseNum(inp.value) || (weightList().pop() || { kg: 60 }).kg;
+    inp.value = fmt(Math.max(20, foods.round1(v + Number(el.dataset.d) * 0.1)));
+  },
+  'weight-del': () => {
+    const d = $('form[data-form=weight]').dataset.orig;
+    const w = { ...weights() }; const old = w[d]; delete w[d];
+    store.set('weights', w); closeSheet(); render();
+    toast('Запис видалено', () => { store.set('weights', { ...weights(), [d]: old }); render(); });
+  },
+  'weight-goal-del': () => { store.del('weightGoal'); closeSheet(); render(); },
+  'backup-later': () => { store.set('backupNag', Date.now()); render(); },
   'scan-retry': () => { stopScan(); render(); },
   'photo-start': () => stopScan(),
   'food-back': () => {
@@ -1025,6 +1205,22 @@ document.addEventListener('submit', e => {
     saveSettings({ profile: p, goal: { kcal: r.kcal, p: r.p, f: r.f, c: r.c } });
     toast('Ціль оновлено');
     location.hash = '#/';
+  } else if (kind === 'weight') {
+    const kg = foods.round1(parseNum(form.kg.value));
+    if (!(kg >= 20 && kg <= 400)) return toast('Перевір вагу');
+    const d = form.d.value || dateKey();
+    const w = { ...weights() };
+    if (form.dataset.orig && form.dataset.orig !== d) delete w[form.dataset.orig];
+    w[d] = kg;
+    store.set('weights', w);
+    const lastD = Object.keys(w).sort().pop();
+    const s = settings();
+    if (lastD === d && s.profile) saveSettings({ profile: { ...s.profile, weight: kg } });
+    closeSheet(); render(); toast('Вагу записано 💛');
+  } else if (kind === 'weight-goal') {
+    const g = foods.round1(parseNum(form.goal.value));
+    if (g >= 20 && g <= 400) store.set('weightGoal', g); else store.del('weightGoal');
+    closeSheet(); render();
   } else if (kind === 'manual-code') {
     const code = $('#code').value.replace(/\D/g, '');
     if (code) handleCode(code, currentRoute().arg || mealByTime());
@@ -1062,6 +1258,9 @@ document.addEventListener('change', e => {
   if (t.closest('form[data-form=food]') && t.type === 'radio') saveFoodDraft(t.closest('form[data-form=food]'));
 });
 
+document.addEventListener('pointerdown', e => { if (e.target.closest('#wchart')) chartHover(e.clientX); });
+document.addEventListener('pointermove', e => { if (e.target.closest('#wchart')) chartHover(e.clientX); });
+
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'q') {
     e.preventDefault();
@@ -1077,7 +1276,7 @@ async function exportBackup() {
   const name = `sonya-backup-${dateKey()}.json`;
   const file = new File([data], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: 'Резервна копія' }); store.set('lastBackup', Date.now()); return; }
+    try { await navigator.share({ files: [file], title: 'Резервна копія' }); store.set('lastBackup', Date.now()); render(); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a');
