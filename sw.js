@@ -1,12 +1,14 @@
 // Service worker: щоб застосунок відкривався без інтернету.
 // Стратегія: спершу мережа (щоб оновлення приходили одразу), якщо немає — з кешу.
-const CACHE = 'sonya-v5';
+const CACHE = 'sonya-v6';
 const SHELL = [
   './',
   './index.html',
   './css/style.css',
   './js/app.js',
   './js/store.js',
+  './js/cloud.js',
+  './js/firebase-config.js',
   './js/foods.js',
   './js/base-foods.js',
   './js/off.js',

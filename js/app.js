@@ -2,8 +2,9 @@ import * as store from './store.js';
 import * as foods from './foods.js';
 import * as off from './off.js';
 import { startScanner, decodeImageFile } from './scanner.js';
+import * as cloud from './cloud.js';
 
-export const APP_VERSION = '1.4';
+export const APP_VERSION = '1.5';
 
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
@@ -184,6 +185,7 @@ function macroBar(label, val, goal, color, bg) {
 
 function backupNag() {
   const DAY = 1000 * 60 * 60 * 24;
+  if (cloud.status.email) return false; // дані й так у хмарі
   const last = Math.max(store.get('lastBackup', 0), store.get('backupNag', 0));
   const hasData = store.keys().filter(k => k.startsWith('day:')).length >= 5;
   if (!hasData) return false;
@@ -743,6 +745,68 @@ function addWater(ml) {
   saveDay(state.date, { ...day, water: Math.max(0, (day.water || 0) + ml) });
 }
 
+// ---------- Хмара ----------
+function timeText(ts) {
+  const d = new Date(ts);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return dateKey(d) === dateKey() ? `сьогодні о ${hm}` : `${d.getDate()} ${MONTHS[d.getMonth()]} о ${hm}`;
+}
+
+function cloudCard() {
+  const st = cloud.status;
+  if (st.email) {
+    const line = {
+      loading: 'Підключаюсь…',
+      syncing: 'Синхронізую…',
+      ok: st.lastSync ? `Усе збережено ✓ · ${timeText(st.lastSync)}` : 'Усе збережено ✓',
+      offline: 'Немає інтернету — збережу, щойно зʼявиться звʼязок',
+      error: 'Не вдалося синхронізувати. Спробуй ще раз трохи пізніше.',
+    }[st.state] || '';
+    return `
+      <h2 class="form-title">Хмарне збереження ☁️</h2>
+      <div class="cloud-user"><span class="muted small b">Акаунт</span><br><b>${esc(st.email)}</b></div>
+      <div class="muted small b" role="status">${line}</div>
+      <div class="muted small">Щоденник, вага, свої продукти й налаштування зберігаються в хмарі. Увійди з тим самим email на новому телефоні — і все зʼявиться.</div>
+      <button class="main-btn soft-bg" data-act="cloud-sync">Синхронізувати зараз</button>
+      <button class="text-btn danger" data-act="cloud-signout">Вийти з акаунта</button>`;
+  }
+  const busy = state.cloudBusy;
+  return `
+    <h2 class="form-title">Хмарне збереження ☁️</h2>
+    <div class="muted small">Увійди, щоб дані зберігались у хмарі: тоді нічого не загубиться, навіть якщо зміниш телефон.</div>
+    <form class="cloud-form" data-form="cloud">
+      <label>Email<input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" required value="${esc(state.cloudEmail || '')}"></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" minlength="6" required placeholder="щонайменше 6 символів"></label>
+      ${state.cloudMsg ? `<div class="small b cloud-msg">${esc(state.cloudMsg)}</div>` : ''}
+      <button class="main-btn" type="submit" name="mode" value="in" ${busy ? 'disabled' : ''}>${busy ? 'Зачекай…' : 'Увійти'}</button>
+      <button class="main-btn soft-bg" type="submit" name="mode" value="up" ${busy ? 'disabled' : ''}>Створити акаунт</button>
+      <button class="text-btn" type="button" data-act="cloud-reset">Забула пароль?</button>
+    </form>`;
+}
+
+function refreshCloudCard() {
+  const el = $('#cloud-card');
+  if (el) el.innerHTML = cloudCard();
+}
+
+async function submitCloud(form, mode) {
+  const email = form.email.value.trim();
+  const password = form.password.value;
+  state.cloudEmail = email;
+  state.cloudBusy = true; state.cloudMsg = '';
+  refreshCloudCard();
+  try {
+    if (mode === 'up') await cloud.signUp(email, password);
+    else await cloud.signIn(email, password);
+    state.cloudMsg = '';
+    toast(mode === 'up' ? 'Акаунт створено 💛' : 'Вхід виконано 💛');
+  } catch (e) {
+    state.cloudMsg = cloud.errorText(e);
+  }
+  state.cloudBusy = false;
+  refreshCloudCard();
+}
+
 // ---------- Налаштування ----------
 function viewSettings() {
   const s = settings();
@@ -778,9 +842,11 @@ function viewSettings() {
       <button class="main-btn" type="submit">Зберегти</button>
     </form>
 
+    <section class="card form" id="cloud-card">${cloudCard()}</section>
+
     <section class="card form">
       <h2 class="form-title">Резервна копія</h2>
-      <div class="muted small">Усі дані зберігаються на цьому телефоні. Раз на якийсь час збережи копію у «Файли» або iCloud: так нічого не загубиться навіть при зміні телефона.</div>
+      <div class="muted small">${cloud.status.email ? 'Дані вже зберігаються в хмарі, але копія у файл теж не завадить.' : 'Усі дані зберігаються на цьому телефоні. Раз на якийсь час збережи копію у «Файли» або iCloud: так нічого не загубиться навіть при зміні телефона.'}</div>
       <button class="main-btn soft-bg" data-act="export">Зберегти копію у файл</button>
       <label class="main-btn soft-bg file-btn">Відновити з файлу<input type="file" accept="application/json,.json" data-act-change="import" hidden></label>
     </section>
@@ -1174,6 +1240,22 @@ const actions = {
     const form = $('form[data-form=food]');
     if (form) form.requestSubmit();
   },
+  'cloud-sync': () => { cloud.syncNow(); },
+  'cloud-signout': async () => {
+    if (!confirm('Вийти з акаунта? Дані залишаться на цьому телефоні, але перестануть зберігатись у хмару.')) return;
+    await cloud.signOut();
+    toast('Ти вийшла з акаунта');
+    refreshCloudCard();
+  },
+  'cloud-reset': async () => {
+    const input = $('form[data-form=cloud] input[name=email]');
+    const email = input ? input.value.trim() : '';
+    if (!email) { state.cloudMsg = 'Введи email, і я надішлю лист для зміни пароля.'; refreshCloudCard(); return; }
+    state.cloudEmail = email;
+    try { await cloud.resetPassword(email); state.cloudMsg = 'Лист для зміни пароля надіслано. Перевір пошту (і папку «Спам»).'; }
+    catch (e) { state.cloudMsg = cloud.errorText(e); }
+    refreshCloudCard();
+  },
   'leave-discard': () => {
     store.del('foodDraft');
     state.formDirty = false;
@@ -1199,6 +1281,7 @@ document.addEventListener('submit', e => {
   const kind = form.dataset.form;
   if (kind === 'food') submitFood(form);
   else if (kind === 'settings') submitSettings(form);
+  else if (kind === 'cloud') submitCloud(form, e.submitter && e.submitter.value === 'up' ? 'up' : 'in');
   else if (kind === 'goal') {
     const p = readGoalForm(form);
     const r = calcGoal(p);
@@ -1370,6 +1453,16 @@ async function refreshApp() {
   try { await store.loadAll(); } catch (e) { console.error(e); }
   state.lastSeenDay = dateKey();
   render();
+  cloud.init({
+    // Прийшли нові дані з хмари: оновлюємо екран, якщо Соня зараз нічого не заповнює.
+    onRemoteChange: () => {
+      const name = currentRoute().name;
+      if (state.sheet || state.formDirty || name === 'scan' || name === 'food' || name === 'goal') return;
+      if (name === 'settings') { refreshCloudCard(); return; }
+      render();
+    },
+    onStatusChange: () => refreshCloudCard(),
+  });
   if ('serviceWorker' in navigator) {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
