@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import * as foods from './foods.js';
 import * as off from './off.js';
-import { startScanner } from './scanner.js';
+import { startScanner, decodeImageFile } from './scanner.js';
 
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
@@ -39,6 +39,7 @@ const ICON = {
   chart: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18l5-6 4 3 7-8"/></svg>',
   close: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   repeat: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>',
+  camera: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   share: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
 };
 
@@ -404,9 +405,14 @@ function viewScan(meal) {
     <div class="scan-frame"></div>
     <div class="scan-top">
       <a class="icon-btn dark" href="#/add/${meal}" aria-label="Закрити">${ICON.close}</a>
-      <div class="scan-status" id="scan-status">Вмикаю камеру…</div>
+      <div class="scan-status" id="scan-status" role="status">Вмикаю камеру…</div>
     </div>
+    <div class="scan-tip">Тримай телефон на відстані 15–25 см, щоб штрих-код був чітким</div>
     <form class="scan-bottom" data-form="manual-code">
+      <div class="scan-actions">
+        <label class="pill-btn soft-pill" data-act="photo-start">${ICON.camera}<span>Сфотографувати штрих-код</span><input type="file" accept="image/*" capture="environment" data-act-change="photo" hidden></label>
+        <button class="pill-btn soft-pill" type="button" data-act="scan-retry" aria-label="Перезапустити камеру">${ICON.repeat}</button>
+      </div>
       <label class="small b" for="code">Або введи цифри з-під штрих-коду</label>
       <div class="scan-input">
         <input id="code" inputmode="numeric" pattern="[0-9]*" placeholder="4820000000000" autocomplete="off">
@@ -422,9 +428,22 @@ async function initScan(meal) {
     state.stopScan = await startScanner($('#video'), code => handleCode(code, meal));
     if (status) status.textContent = 'Наведи камеру на штрих-код';
   } catch (e) {
-    if (status) status.textContent = e && e.name === 'NotAllowedError'
-      ? 'Немає дозволу на камеру. Дозволь доступ або введи цифри вручну.'
-      : 'Камера недоступна. Введи цифри з упаковки вручну.';
+    const name = e && e.name ? e.name : 'Error';
+    if (status) status.textContent = name === 'NotAllowedError'
+      ? 'Немає дозволу на камеру. Натисни ↻ і дозволь доступ, або сфотографуй штрих-код.'
+      : `Живе відео не вмикається (${name}). Сфотографуй штрих-код або введи цифри.`;
+  }
+}
+
+async function scanPhoto(file, meal) {
+  const status = $('#scan-status');
+  if (status) status.textContent = 'Розпізнаю фото…';
+  try {
+    const code = await decodeImageFile(file);
+    if (code) return handleCode(code, meal);
+    if (status) status.textContent = 'Не вдалося прочитати штрих-код. Сфотографуй рівно і чіткіше або введи цифри.';
+  } catch (e) {
+    if (status) status.textContent = 'Не вдалося відкрити фото. Спробуй ще раз.';
   }
 }
 
@@ -467,23 +486,40 @@ function openFoundFood(food, meal) {
 function viewFoodForm(params, editId) {
   const f = editId ? foods.findById(editId) : null;
   const meal = params.get('meal') || '';
-  const barcode = f ? (f.barcode || '') : (params.get('barcode') || '');
-  const name = f ? f.name : (params.get('name') || '');
-  const v = k => f && f[k] != null ? fmt(f[k]) : '';
+  const num = k => f && f[k] != null ? fmt(f[k]) : '';
+  let vals = {
+    name: f ? f.name : (params.get('name') || ''),
+    brand: f ? f.brand || '' : '',
+    l: f && f.l ? '1' : '0',
+    kcal: num('kcal'), p: num('p'), f: num('f'), c: num('c'), pc: num('pc'),
+    barcode: f ? (f.barcode || '') : (params.get('barcode') || ''),
+  };
+  // Незбережена чернетка (якщо випадково вийшла або закрила застосунок)
+  const draft = store.get('foodDraft', null);
+  let restored = false;
+  if (draft && (draft.editId || '') === (editId || '') && draft.values &&
+      (!params.get('barcode') || !draft.values.barcode || draft.values.barcode === params.get('barcode'))) {
+    vals = { ...vals, ...draft.values };
+    restored = true;
+  }
+  state.formDirty = restored;
+  state.formBack = meal ? '#/add/' + meal : (f ? '#/add/' + mealByTime() : '#/');
+  const v = k => esc(vals[k] ?? '');
   return `
   <main class="screen">
     <header class="top-bar">
-      <a class="icon-btn" href="${meal ? '#/add/' + meal : '#/'}" aria-label="Назад">${ICON.back}</a>
+      <button class="icon-btn" data-act="food-back" aria-label="Назад">${ICON.back}</button>
       <h1>${f ? 'Редагувати продукт' : 'Свій продукт'}</h1>
     </header>
+    ${restored ? `<div class="card hint"><div><b>Нічого не загубилось</b> 💛<br><span class="small">Можна продовжити з того ж місця.</span></div><button class="pill-btn soft-pill" data-act="draft-clear">Почати заново</button></div>` : ''}
     ${params.get('missing') ? `<div class="card hint"><div>${params.get('name') ? 'Продукт знайшовся, але без калорійності.' : 'Цього продукту ще немає в базі.'} Додай його один раз з етикетки, і наступного разу він знайдеться сам.</div></div>` : ''}
     <form class="card form" data-form="food" data-edit="${esc(editId || '')}" data-meal="${esc(meal)}">
-      <label>Назва<input name="name" required value="${esc(name)}" placeholder="Напр.: Сирок «Ніжний»"></label>
-      <label><span>Бренд <span class="muted">(необовʼязково)</span></span><input name="brand" value="${esc(f ? f.brand || '' : '')}"></label>
+      <label>Назва<input name="name" required value="${v('name')}" placeholder="Напр.: Сирок «Ніжний»"></label>
+      <label><span>Бренд <span class="muted">(необовʼязково)</span></span><input name="brand" value="${v('brand')}"></label>
       <div class="field-label">Значення на</div>
       <div class="chips">
-        <label class="chip-radio"><input type="radio" name="l" value="0" ${f && f.l ? '' : 'checked'}><span>100 г</span></label>
-        <label class="chip-radio"><input type="radio" name="l" value="1" ${f && f.l ? 'checked' : ''}><span>100 мл</span></label>
+        <label class="chip-radio"><input type="radio" name="l" value="0" ${vals.l === '1' ? '' : 'checked'}><span>100 г</span></label>
+        <label class="chip-radio"><input type="radio" name="l" value="1" ${vals.l === '1' ? 'checked' : ''}><span>100 мл</span></label>
       </div>
       <div class="grid2">
         <label>Калорії, ккал<input name="kcal" inputmode="decimal" required value="${v('kcal')}" placeholder="0"></label>
@@ -492,7 +528,7 @@ function viewFoodForm(params, editId) {
         <label>Вуглеводи, г<input name="c" inputmode="decimal" value="${v('c')}" placeholder="0"></label>
       </div>
       <label><span>Вага 1 штуки, г <span class="muted">(якщо рахуєш штуками)</span></span><input name="pc" inputmode="decimal" value="${v('pc')}" placeholder="напр. 45"></label>
-      <label><span>Штрих-код <span class="muted">(необовʼязково)</span></span><input name="barcode" inputmode="numeric" value="${esc(barcode)}"></label>
+      <label><span>Штрих-код <span class="muted">(необовʼязково)</span></span><input name="barcode" inputmode="numeric" value="${v('barcode')}"></label>
       <button class="main-btn" type="submit">Зберегти</button>
       ${f ? `<button class="text-btn danger" type="button" data-act="delete-food" data-fid="${esc(f.id)}">Видалити продукт</button>` : ''}
     </form>
@@ -520,14 +556,39 @@ function submitFood(form) {
   };
   Object.keys(food).forEach(k => food[k] === undefined && delete food[k]);
   const saved = foods.saveMyFood(food);
+  store.del('foodDraft');
+  state.formDirty = false;
   const meal = form.dataset.meal;
   toast('Продукт збережено');
   if (meal) {
     location.hash = `#/add/${meal}`;
     setTimeout(() => openSheet({ food: saved, meal }), 50);
   } else {
-    history.back();
+    location.hash = state.formBack || '#/';
   }
+}
+
+function saveFoodDraft(form) {
+  const d = new FormData(form);
+  const values = {};
+  for (const k of ['name', 'brand', 'l', 'kcal', 'p', 'f', 'c', 'pc', 'barcode']) values[k] = String(d.get(k) ?? '');
+  store.set('foodDraft', { editId: form.dataset.edit || '', meal: form.dataset.meal || '', values, t: Date.now() });
+  state.formDirty = true;
+}
+
+function openLeaveConfirm() {
+  const root = $('#sheet');
+  root.innerHTML = `
+    <div class="backdrop" data-act="close-sheet"></div>
+    <div class="sheet" role="alertdialog" aria-modal="true" aria-label="Продукт не збережено">
+      <div class="handle"></div>
+      <h2>Продукт ще не збережено</h2>
+      <div class="muted">Зберегти його перед виходом?</div>
+      <button class="main-btn" data-act="leave-save">Зберегти продукт</button>
+      <button class="main-btn soft-bg" data-act="close-sheet">Продовжити заповнювати</button>
+      <button class="text-btn danger" data-act="leave-discard">Вийти без збереження</button>
+    </div>`;
+  openRoot(root);
 }
 
 // ---------- Порція (нижня шторка) ----------
@@ -912,6 +973,24 @@ const actions = {
   },
   'undo': () => { if (toast.undo) { toast.undo(); toast.undo = null; } $('#toast').classList.remove('show'); },
   'export': () => exportBackup(),
+  'scan-retry': () => { stopScan(); render(); },
+  'photo-start': () => stopScan(),
+  'food-back': () => {
+    if (state.formDirty) openLeaveConfirm();
+    else location.hash = state.formBack || '#/';
+  },
+  'draft-clear': () => { store.del('foodDraft'); state.formDirty = false; render(); },
+  'leave-save': () => {
+    closeSheet();
+    const form = $('form[data-form=food]');
+    if (form) form.requestSubmit();
+  },
+  'leave-discard': () => {
+    store.del('foodDraft');
+    state.formDirty = false;
+    closeSheet();
+    location.hash = state.formBack || '#/';
+  },
 };
 
 document.addEventListener('click', e => {
@@ -919,7 +998,8 @@ document.addEventListener('click', e => {
   if (!el) return;
   const fn = actions[el.dataset.act];
   if (!fn) return;
-  if (el.tagName !== 'A') e.preventDefault();
+  // Для кнопки фото не блокуємо стандартну дію — вона відкриває камеру.
+  if (el.tagName !== 'A' && el.dataset.act !== 'photo-start') e.preventDefault();
   fn(el, e);
 });
 
@@ -949,6 +1029,8 @@ document.addEventListener('input', e => {
     state.offFor = '';
     refreshAddBody();
     scheduleOffSearch();
+  } else if (t.closest('form[data-form=food]')) {
+    saveFoodDraft(t.closest('form[data-form=food]'));
   } else if (t.id === 'qty' && state.sheet) {
     state.sheet.qty = parseNum(t.value);
     updateSheetTotals();
@@ -967,6 +1049,8 @@ document.addEventListener('change', e => {
     render();
   }
   if (t.dataset.actChange === 'import' && t.files[0]) importBackup(t.files[0]);
+  if (t.dataset.actChange === 'photo' && t.files[0]) { scanPhoto(t.files[0], currentRoute().arg || mealByTime()); t.value = ''; }
+  if (t.closest('form[data-form=food]') && t.type === 'radio') saveFoodDraft(t.closest('form[data-form=food]'));
 });
 
 document.addEventListener('keydown', e => {
