@@ -1,6 +1,6 @@
 // Service worker: щоб застосунок відкривався без інтернету.
 // Стратегія: спершу мережа (щоб оновлення приходили одразу), якщо немає — з кешу.
-const CACHE = 'sonya-v3';
+const CACHE = 'sonya-v4';
 const SHELL = [
   './',
   './index.html',
@@ -12,6 +12,8 @@ const SHELL = [
   './js/off.js',
   './js/scanner.js',
   './vendor/zxing.min.js',
+  './vendor/zxing-wasm.js',
+  './vendor/zxing_reader.wasm',
   './fonts/nunito-cyrillic-wght-normal.woff2',
   './fonts/nunito-latin-wght-normal.woff2',
   './manifest.webmanifest',

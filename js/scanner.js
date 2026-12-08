@@ -1,6 +1,39 @@
 // Сканер штрих-кодів.
-// 1) Живе відео з камери: розпізнаємо кадри бібліотекою ZXing (або вбудованим BarcodeDetector).
+// 1) Живе відео з камери: кадри розпізнає zxing-cpp (WebAssembly) — сильний і швидкий,
+//    запасний варіант — ZXing на JavaScript.
 // 2) Запасний спосіб: фото штрих-коду звичайною камерою iPhone (вона фокусується зблизька).
+
+const WASM_FORMATS = ['EAN13', 'EAN8', 'UPCA', 'UPCE', 'Code128'];
+let wasmLoading = null;
+function loadWasm() {
+  if (!wasmLoading) {
+    wasmLoading = new Promise((resolve, reject) => {
+      if (typeof WebAssembly !== 'object') return reject(new Error('no wasm'));
+      const s = document.createElement('script');
+      s.src = './vendor/zxing-wasm.js';
+      s.onload = () => {
+        const Z = window.ZXingWASM;
+        if (!Z) return reject(new Error('no ZXingWASM'));
+        Promise.resolve(Z.prepareZXingModule({
+          overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('./vendor/zxing_reader.wasm', location.href).href : prefix + path },
+          fireImmediately: true,
+        })).then(() => resolve(Z), reject);
+      };
+      s.onerror = () => reject(new Error('wasm script failed'));
+      document.head.appendChild(s);
+    }).catch(e => { wasmLoading = null; throw e; });
+  }
+  return wasmLoading;
+}
+
+async function wasmRead(Z, input, opts = {}) {
+  const res = await Z.readBarcodes(input, {
+    formats: WASM_FORMATS, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true,
+    maxNumberOfSymbols: 1, ...opts,
+  });
+  const ok = res && res.find(r => r.isValid && r.text);
+  return ok ? ok.text : null;
+}
 
 let zxingLoading = null;
 export function loadZxing() {
@@ -93,6 +126,7 @@ export async function startScanner(video, onCode) {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
+    clearTimeout(timer);
     stream.getTracks().forEach(t => t.stop());
     video.srcObject = null;
   };
@@ -123,6 +157,36 @@ export async function startScanner(video, onCode) {
       const fmts = await window.BarcodeDetector.getSupportedFormats();
       if (fmts.includes('ean_13')) native = new window.BarcodeDetector({ formats: fmts.filter(f => ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'].includes(f)) });
     } catch (e) { native = null; }
+  }
+
+  // Основний спосіб — zxing-cpp (WebAssembly).
+  let Z = null;
+  try { Z = await loadWasm(); } catch (e) { Z = null; }
+  if (stopped) return stop;
+  if (Z) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let n = 0;
+    const loop = async () => {
+      if (stopped) return;
+      if (video.readyState >= 2 && video.videoWidth) {
+        const vw = video.videoWidth, vh = video.videoHeight;
+        n++;
+        // Чергуємо: середня смуга у високій чіткості / майже весь кадр.
+        const big = n % 2 === 0;
+        const sw = Math.round(vw * (big ? 1 : 0.9)), sh = Math.round(vh * (big ? 1 : 0.55));
+        const scale = Math.min(1, (big ? 1280 : 1600) / sw);
+        canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+        ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+        try {
+          const code = await wasmRead(Z, ctx.getImageData(0, 0, canvas.width, canvas.height));
+          if (code) emit(code);
+        } catch (e) { /* ignore */ }
+      }
+      if (!stopped) timer = setTimeout(loop, 60);
+    };
+    loop();
+    return stop;
   }
 
   if (native) {
@@ -166,6 +230,11 @@ export async function startScanner(video, onCode) {
 
 // Розпізнавання зі знятого фото.
 export async function decodeImageFile(file) {
+  try {
+    const Z = await loadWasm();
+    const code = await wasmRead(Z, file);
+    if (code && validCode(code)) return code;
+  } catch (e) { /* спробуємо інший спосіб */ }
   const ZXing = await loadZxing();
   const url = URL.createObjectURL(file);
   try {

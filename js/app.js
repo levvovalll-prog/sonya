@@ -3,7 +3,7 @@ import * as foods from './foods.js';
 import * as off from './off.js';
 import { startScanner, decodeImageFile } from './scanner.js';
 
-export const APP_VERSION = '1.2';
+export const APP_VERSION = '1.3';
 
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
@@ -429,6 +429,13 @@ async function initScan(meal) {
   try {
     state.stopScan = await startScanner($('#video'), code => handleCode(code, meal));
     if (status) status.textContent = 'Наведи камеру на штрих-код';
+    const myStop = state.stopScan;
+    setTimeout(() => {
+      const st = $('#scan-status');
+      if (st && state.stopScan === myStop && currentRoute().name === 'scan') {
+        st.textContent = 'Не виходить? Відсунь телефон трохи далі, тримай рівно або натисни «Сфотографувати».';
+      }
+    }, 9000);
   } catch (e) {
     const name = e && e.name ? e.name : 'Error';
     if (status) status.textContent = name === 'NotAllowedError'
