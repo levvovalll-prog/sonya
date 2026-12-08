@@ -12,7 +12,7 @@ let meta = {};            // key → { t: час зміни, dirty: ще не в
 const listeners = new Set();
 
 // Ці ключі стосуються лише цього телефона — у хмару не йдуть.
-const LOCAL_ONLY = new Set(['hideInstall', 'backupNag', 'firstSeen', 'lastBackup', 'foodDraft', 'cloudEmail']);
+const LOCAL_ONLY = new Set(['hideInstall', 'backupNag', 'firstSeen', 'lastBackup', 'foodDraft', 'recipeDraft', 'cloudEmail']);
 export const isSyncable = k => !k.startsWith('_') && !LOCAL_ONLY.has(k);
 
 function openDb() {

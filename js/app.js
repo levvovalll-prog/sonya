@@ -3,8 +3,10 @@ import * as foods from './foods.js';
 import * as off from './off.js';
 import { startScanner, decodeImageFile } from './scanner.js';
 import * as cloud from './cloud.js';
+import * as recipes from './recipes.js';
+import * as plan from './plan.js';
 
-export const APP_VERSION = '1.5';
+export const APP_VERSION = '1.6';
 
 // ---------- Налаштування за замовчуванням ----------
 const DEFAULT_SETTINGS = {
@@ -287,9 +289,9 @@ function tabBar(active) {
   const tab = (key, href, icon, label) => `<a href="${href}" class="tab ${active === key ? 'active' : ''}">${icon}<span>${label}</span></a>`;
   return `<nav class="tabbar">
     ${tab('today', '#/', ICON.home, 'Сьогодні')}
-    ${tab('recipes', '#/soon/recipes', ICON.bowl, 'Рецепти')}
+    ${tab('recipes', '#/recipes', ICON.bowl, 'Рецепти')}
     <a href="#/scan/${mealByTime()}" class="tab-scan" aria-label="Сканувати штрих-код"><span>${ICON.scan}</span></a>
-    ${tab('plan', '#/soon/plan', ICON.cal, 'План')}
+    ${tab('plan', '#/plan', ICON.cal, 'План')}
     ${tab('weight', '#/weight', ICON.chart, 'Вага')}
   </nav>`;
 }
@@ -300,7 +302,7 @@ function foodRow(food, meal, extra = '') {
   return `<div class="row">
     <button class="row-main" data-act="open-food" data-fid="${esc(food.id)}">
       <span class="row-name">${esc(food.name)}</span>
-      <span class="muted small b">${extra || `${brand}${food.kcal} ккал на ${per}`}</span>
+      <span class="muted small b">${extra || `${brand}${fmt(food.kcal)} ккал на ${per}`}</span>
     </button>
     <button class="round-btn soft" data-act="quick-add" data-fid="${esc(food.id)}" aria-label="Додати одним натиском">${ICON.plus}</button>
   </div>`;
@@ -648,7 +650,7 @@ function renderSheet() {
       <div class="sheet-head">
         <div>
           <h2>${esc(f.name)}</h2>
-          <div class="muted small b">${f.brand ? esc(f.brand) + ' · ' : ''}на 100 ${f.l ? 'мл' : 'г'}: ${f.kcal} ккал · Б ${fmt(f.p)} · Ж ${fmt(f.f)} · В ${fmt(f.c)}</div>
+          <div class="muted small b">${f.brand ? esc(f.brand) + ' · ' : ''}на 100 ${f.l ? 'мл' : 'г'}: ${fmt(f.kcal)} ккал · Б ${fmt(f.p)} · Ж ${fmt(f.f)} · В ${fmt(f.c)}</div>
         </div>
         <button class="icon-btn" data-act="close-sheet" aria-label="Закрити">${ICON.close}</button>
       </div>
@@ -1094,6 +1096,527 @@ function openWeightGoalSheet() {
   openRoot(root);
 }
 
+// ---------- Рецепти ----------
+function recipeMeta(r) {
+  const n = recipes.nutrition(r).per;
+  return `${n.kcal} ккал на порцію · ${r.min} хв`;
+}
+
+function recipeRow(r, extra = '', pick = null) {
+  const inner = `<span class="row-name">${esc(r.name)}</span>
+      <span class="muted small b">${recipeMeta(r)}</span>
+      ${extra ? `<span class="small b miss">${extra}</span>` : ''}`;
+  if (pick) {
+    return `<div class="row"><button class="row-main" data-act="plan-pick" data-rid="${esc(r.id)}">${inner}</button>
+      <a class="round-btn soft" href="#/recipe/${encodeURIComponent(r.id)}" aria-label="Відкрити рецепт">${ICON.next}</a></div>`;
+  }
+  return `<div class="row"><a class="row-main" href="#/recipe/${encodeURIComponent(r.id)}">${inner}</a></div>`;
+}
+
+function viewRecipes(params) {
+  const pick = params.get('pick');
+  const pantryN = Object.keys(recipes.pantry()).length;
+  if (!state.rTab) state.rTab = pantryN ? 'have' : 'all';
+  const tabs = [['have', 'З того, що є'], ['all', 'Усі'], ['mine', 'Мої']];
+  return `
+  <main class="screen ${pick ? '' : 'with-tabs'}">
+    ${pick ? `<header class="top-bar">
+      <a class="icon-btn" href="#/plan" aria-label="Назад">${ICON.back}</a>
+      <h1>Обери рецепт</h1>
+    </header>
+    <div class="muted small b">Для плану: ${esc(fullDate(pick))}</div>` : `<header class="top">
+      <h1>Рецепти</h1>
+      <a class="pill-btn soft-pill" href="#/recipe-new">${ICON.plus}<span>Свій</span></a>
+    </header>`}
+    <a class="card pantry-card" href="#/pantry${pick ? '?back=' + encodeURIComponent('#/recipes?pick=' + pick) : ''}">
+      <span><b>Що є вдома</b><br><span class="muted small b">${pantryN ? `${pantryN} ${plural(pantryN, 'продукт', 'продукти', 'продуктів')} відмічено` : 'Відміть продукти — і я підкажу, що з них приготувати'}</span></span>
+      ${ICON.next}
+    </a>
+    <label class="search">
+      ${ICON.search}
+      <input id="rq" type="search" placeholder="Пошук: курка, сирники…" value="${esc(state.rQuery || '')}" autocomplete="off" enterkeyhint="search" aria-label="Пошук рецепта">
+    </label>
+    <div class="chips" role="tablist">
+      ${tabs.map(([k, l]) => `<button role="tab" aria-selected="${state.rTab === k}" class="chip ${state.rTab === k ? 'on' : ''}" data-act="r-tab" data-tab="${k}">${l}</button>`).join('')}
+    </div>
+    <div class="chips cat-chips">
+      <button class="chip small-chip ${!state.rCat ? 'on' : ''}" data-act="r-cat" data-cat="">Усе</button>
+      ${recipes.CATS.map(([k, l]) => `<button class="chip small-chip ${state.rCat === k ? 'on' : ''}" data-act="r-cat" data-cat="${k}">${l}</button>`).join('')}
+    </div>
+    <div id="r-body">${recipesBody(pick)}</div>
+  </main>
+  ${pick ? '' : tabBar('recipes')}`;
+}
+
+function plural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  if (a === 1 && b !== 11) return one;
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return few;
+  return many;
+}
+
+function recipesBody(pick = currentRoute().params.get('pick')) {
+  let list = recipes.all();
+  if (state.rCat) list = list.filter(r => r.cat === state.rCat);
+  if (state.rQuery) list = recipes.search(list, state.rQuery);
+  if (state.rTab === 'mine') {
+    list = list.filter(r => r.src === 'my');
+    return `<a class="repeat-btn" href="#/recipe-new">${ICON.plus} Додати свій рецепт</a>
+      <div class="list">${list.map(r => recipeRow(r, '', pick)).join('') || '<div class="empty">Тут будуть твої рецепти. Додай улюблену страву — калорійність порахується сама.</div>'}</div>`;
+  }
+  if (state.rTab === 'have') {
+    if (!Object.keys(recipes.pantry()).length) {
+      return `<div class="card empty-card"><div class="soon-emoji" aria-hidden="true">🧺</div>
+        <p>Відміть, які продукти є вдома, і тут зʼявляться страви, які можна приготувати просто зараз.</p>
+        <a class="main-btn" href="#/pantry">Відмітити продукти</a></div>`;
+    }
+    const sug = recipes.suggest(list, 2);
+    const ready = sug.filter(x => !x.miss.length);
+    const almost = sug.filter(x => x.miss.length);
+    if (!sug.length) return '<div class="empty">Поки нічого не підходить. Відміть ще кілька продуктів або подивись усі рецепти.</div>';
+    return `${ready.length ? `<h3 class="section-title">Можна готувати вже зараз · ${ready.length}</h3>
+      <div class="list">${ready.slice(0, 80).map(x => recipeRow(x.r, '', pick)).join('')}</div>` : ''}
+      ${almost.length ? `<h3 class="section-title">Бракує одного-двох продуктів · ${almost.length}</h3>
+      <div class="list">${almost.slice(0, 80).map(x => recipeRow(x.r, 'Бракує: ' + esc(x.miss.join(', ').toLowerCase()), pick)).join('')}</div>` : ''}`;
+  }
+  return `<div class="list">${list.map(r => recipeRow(r, '', pick)).join('') || '<div class="empty">Нічого не знайдено.</div>'}</div>`;
+}
+
+function refreshRecipesBody() {
+  const b = $('#r-body');
+  if (b) b.innerHTML = recipesBody();
+}
+
+// Що є вдома
+function viewPantry(params) {
+  const back = params.get('back') || '#/recipes';
+  return `
+  <main class="screen">
+    <header class="top-bar">
+      <a class="icon-btn" href="${esc(back)}" aria-label="Назад">${ICON.back}</a>
+      <h1>Що є вдома</h1>
+    </header>
+    <div class="muted small">Натисни на продукти, які зараз є. Список зберігається — потім просто знімай позначки з того, що закінчилось.</div>
+    <label class="search">
+      ${ICON.search}
+      <input id="pq" type="search" placeholder="Знайти продукт" value="${esc(state.pQuery || '')}" autocomplete="off" aria-label="Знайти продукт">
+    </label>
+    <div id="p-body">${pantryBody()}</div>
+    <a class="main-btn" href="${esc(back)}">Готово</a>
+  </main>`;
+}
+
+function pantryBody() {
+  const p = recipes.pantry();
+  const q = foods.norm(state.pQuery || '');
+  const keys = recipes.allPantryKeys().filter(k => !q || foods.norm(k).includes(q));
+  const on = Object.keys(p).sort((a, b) => a.localeCompare(b, 'uk'));
+  const chip = k => `<button class="chip ${p[k] ? 'on' : ''}" data-act="pantry-toggle" data-k="${esc(k)}" aria-pressed="${!!p[k]}">${esc(k)}</button>`;
+  return `
+    ${on.length && !q ? `<h3 class="section-title">Є вдома · ${on.length}</h3><div class="chips">${on.map(chip).join('')}</div>
+      <button class="text-btn small danger" data-act="pantry-clear">Зняти всі позначки</button>` : ''}
+    <h3 class="section-title">${q ? 'Знайдено' : 'Усі продукти'}</h3>
+    <div class="chips">${keys.map(chip).join('') || '<div class="empty">Нічого не знайдено.</div>'}</div>`;
+}
+
+// Сторінка рецепта
+function ingQty(ing) {
+  const f = recipes.ingFood(ing) || {};
+  let s = `${fmt(ing.g)} ${f.l ? 'мл' : 'г'}`;
+  if (f.pc) {
+    const raw = ing.g / f.pc;
+    const n = raw >= 3 ? Math.round(raw) : Math.round(raw * 2) / 2;
+    if (n >= 0.5 && n <= 12 && Math.abs(n * f.pc - ing.g) <= f.pc * 0.3) s += ` · ${raw >= 3 ? '≈ ' : ''}${fmt(n)} ${f.pcName || 'шт'}`;
+  }
+  return s;
+}
+
+function viewRecipe(id) {
+  const r = recipes.byId(id);
+  if (!r) {
+    return `<main class="screen"><header class="top-bar"><a class="icon-btn" href="#/recipes" aria-label="Назад">${ICON.back}</a><h1>Рецепт</h1></header>
+      <div class="card empty">Цього рецепта вже немає.</div></main>`;
+  }
+  const n = recipes.nutrition(r).per;
+  const p = recipes.pantry();
+  const hasPantry = Object.keys(p).length > 0;
+  return `
+  <main class="screen">
+    <header class="top-bar">
+      <button class="icon-btn" data-act="back" aria-label="Назад">${ICON.back}</button>
+      <h1 class="recipe-title">${esc(r.name)}</h1>
+    </header>
+    <section class="card recipe-sum">
+      <div class="totals">
+        <div><div class="t-num accent-text">${n.kcal}</div><div class="muted small b">ккал</div></div>
+        <div><div class="t-num">${fmt(n.p)}</div><div class="muted small b">білки, г</div></div>
+        <div><div class="t-num">${fmt(n.f)}</div><div class="muted small b">жири, г</div></div>
+        <div><div class="t-num">${fmt(n.c)}</div><div class="muted small b">вуглев., г</div></div>
+      </div>
+      <div class="muted small b center">на 1 порцію (≈ ${n.g} г) · ${recipes.catTitle(r.cat)} · ${r.min} хв · ${fmt(r.srv)} ${plural(r.srv, 'порція', 'порції', 'порцій')}</div>
+      <div class="recipe-btns">
+        <button class="main-btn" data-act="recipe-diary" data-rid="${esc(r.id)}">Записати в щоденник</button>
+        <button class="main-btn soft-bg" data-act="recipe-plan" data-rid="${esc(r.id)}">${ICON.cal} Додати в план</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="form-title">Інгредієнти <span class="muted small">на ${fmt(r.srv)} ${plural(r.srv, 'порцію', 'порції', 'порцій')}</span></h2>
+      <ul class="ing-list">
+        ${r.ings.map(i => {
+          const have = hasPantry && p[recipes.pantryKey(i.name)];
+          return `<li class="${hasPantry ? (have ? 'have' : 'need') : ''}"><span>${hasPantry ? (have ? '✓ ' : '○ ') : ''}${esc(i.name)}</span><span class="muted b">${ingQty(i)}</span></li>`;
+        }).join('')}
+      </ul>
+      ${r.extra ? `<div class="muted small">Також: ${esc(r.extra)}</div>` : ''}
+    </section>
+    <section class="card">
+      <h2 class="form-title">Як приготувати</h2>
+      <ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    </section>
+    ${r.src === 'my' ? `<a class="main-btn soft-bg" href="#/recipe-edit/${encodeURIComponent(r.id)}">Редагувати рецепт</a>
+      <button class="text-btn danger" data-act="recipe-delete" data-rid="${esc(r.id)}">Видалити рецепт</button>` : ''}
+  </main>`;
+}
+
+// Свій рецепт
+function blankRecipe() { return { name: '', cat: 'main', srv: 2, min: 30, ings: [], steps: '', extra: '' }; }
+
+function viewRecipeForm(editId) {
+  const r = editId ? recipes.byId(editId) : null;
+  const draft = store.get('recipeDraft', null);
+  let restored = false;
+  if (draft && (draft.editId || '') === (editId || '')) { state.rdraft = draft; restored = true; }
+  else if (r) state.rdraft = { editId, name: r.name, cat: r.cat, srv: r.srv, min: r.min, ings: r.ings.map(i => ({ ...i })), steps: r.steps.join('\n'), extra: r.extra || '' };
+  else state.rdraft = { editId: '', ...blankRecipe() };
+  const d = state.rdraft;
+  state.riQuery = '';
+  return `
+  <main class="screen">
+    <header class="top-bar">
+      <button class="icon-btn" data-act="back" aria-label="Назад">${ICON.back}</button>
+      <h1>${editId ? 'Редагувати рецепт' : 'Свій рецепт'}</h1>
+    </header>
+    ${restored ? `<div class="card hint"><div><b>Нічого не загубилось</b> 💛<br><span class="small">Можна продовжити з того ж місця.</span></div><button class="pill-btn soft-pill" data-act="rdraft-clear">Почати заново</button></div>` : ''}
+    <form class="card form" data-form="recipe">
+      <label>Назва<input name="name" required value="${esc(d.name)}" placeholder="Напр.: Мамині сирники"></label>
+      <div class="field-label">Категорія</div>
+      <div class="chips">
+        ${recipes.CATS.map(([k, l]) => `<label class="chip-radio"><input type="radio" name="cat" value="${k}" ${d.cat === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+      </div>
+      <div class="grid2">
+        <label>Порцій<input name="srv" inputmode="decimal" value="${fmt(d.srv)}"></label>
+        <label>Хвилин<input name="min" inputmode="numeric" value="${d.min}"></label>
+      </div>
+      <h2 class="form-title">Інгредієнти</h2>
+      <div id="rd-ings">${recipeFormIngs()}</div>
+      <label class="search inner-search">
+        ${ICON.search}
+        <input id="riq" type="search" placeholder="Додати інгредієнт: морква, рис…" autocomplete="off" enterkeyhint="done" aria-label="Пошук інгредієнта">
+      </label>
+      <div id="ri-res" class="list"></div>
+      <div class="muted small b" id="rd-nutr">${recipeFormNutr()}</div>
+      <label>Як приготувати <span class="muted">(кожен крок з нового рядка)</span><textarea name="steps" rows="6" placeholder="Наріж овочі.&#10;Обсмаж 5 хвилин.">${esc(d.steps)}</textarea></label>
+      <label><span>Також знадобиться <span class="muted">(без калорій: сіль, спеції)</span></span><input name="extra" value="${esc(d.extra)}" placeholder="сіль, перець"></label>
+      <button class="main-btn" type="submit">Зберегти рецепт</button>
+    </form>
+  </main>`;
+}
+
+function recipeFormIngs() {
+  const d = state.rdraft;
+  if (!d.ings.length) return '<div class="muted small">Поки порожньо — знайди інгредієнт у пошуку нижче.</div>';
+  return `<div class="rd-ings">${d.ings.map((i, n) => {
+    const f = recipes.ingFood(i) || {};
+    return `<div class="rd-ing">
+      <span class="rd-name">${esc(i.name)}</span>
+      <input class="rd-g" data-ri="${n}" inputmode="decimal" value="${fmt(i.g)}" aria-label="Кількість, ${f.l ? 'мл' : 'г'}">
+      <span class="muted small b">${f.l ? 'мл' : 'г'}</span>
+      <button type="button" class="icon-btn tiny" data-act="rd-ing-del" data-i="${n}" aria-label="Прибрати">${ICON.close}</button>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function draftAsRecipe() {
+  const d = state.rdraft;
+  return { id: 'draft', t: Date.now(), srv: parseNum(d.srv) || 1, ings: d.ings };
+}
+function recipeFormNutr() {
+  if (!state.rdraft.ings.length) return '';
+  const n = recipes.nutrition(draftAsRecipe()).per;
+  return `На 1 порцію: ${n.kcal} ккал · Б ${fmt(n.p)} · Ж ${fmt(n.f)} · В ${fmt(n.c)}`;
+}
+
+function saveRecipeDraft() { store.set('recipeDraft', state.rdraft); }
+
+function readRecipeForm(form) {
+  const d = state.rdraft;
+  const fd = new FormData(form);
+  d.name = String(fd.get('name') || '');
+  d.cat = String(fd.get('cat') || 'main');
+  d.srv = parseNum(fd.get('srv')) || 1;
+  d.min = Math.round(parseNum(fd.get('min'))) || 0;
+  d.steps = String(fd.get('steps') || '');
+  d.extra = String(fd.get('extra') || '');
+  form.querySelectorAll('.rd-g').forEach(inp => { const i = d.ings[Number(inp.dataset.ri)]; if (i) i.g = parseNum(inp.value); });
+}
+
+function refreshRecipeForm() {
+  const a = $('#rd-ings'); if (a) a.innerHTML = recipeFormIngs();
+  const b = $('#rd-nutr'); if (b) b.innerHTML = recipeFormNutr();
+}
+
+function riResults() {
+  const box = $('#ri-res');
+  if (!box) return;
+  const q = (state.riQuery || '').trim();
+  if (!q) { box.innerHTML = ''; return; }
+  const list = remember(foods.searchLocal(q, 8));
+  box.innerHTML = list.map(f => `<button type="button" class="row ri-row" data-act="rd-ing-add" data-fid="${esc(f.id)}">
+      <span class="row-main"><span class="row-name">${esc(f.name)}</span><span class="muted small b">${f.brand ? esc(f.brand) + ' · ' : ''}${f.kcal} ккал на 100 ${f.l ? 'мл' : 'г'}</span></span>
+      <span class="round-btn soft">${ICON.plus}</span></button>`).join('')
+    || `<div class="empty">Не знайшлося. <a class="link" href="#/food/new?name=${encodeURIComponent(q)}">Додати свій продукт</a></div>`;
+}
+
+function addRecipeIng(fid) {
+  const f = foodFromId(fid);
+  if (!f) return;
+  const g = f.pc ? f.pc : 100;
+  state.rdraft.ings.push({ fid: f.id, name: f.name, g, food: foods.snapshot(f) });
+  state.riQuery = '';
+  const q = $('#riq'); if (q) q.value = '';
+  riResults();
+  refreshRecipeForm();
+  saveRecipeDraft();
+}
+
+function submitRecipe(form) {
+  readRecipeForm(form);
+  const d = state.rdraft;
+  const name = d.name.trim();
+  if (!name) return toast('Введи назву');
+  const ings = d.ings.filter(i => i.g > 0);
+  if (!ings.length) return toast('Додай хоча б один інгредієнт');
+  const saved = recipes.saveMy({
+    id: d.editId || undefined, name, cat: d.cat, srv: d.srv, min: d.min,
+    ings: ings.map(i => ({ fid: i.fid, name: i.name, g: i.g, food: i.food || foods.snapshot(recipes.ingFood(i) || {}) })),
+    steps: d.steps.split('\n').map(s => s.trim()).filter(Boolean),
+    extra: d.extra.trim(), t: Date.now(),
+  });
+  store.del('recipeDraft');
+  toast('Рецепт збережено 💛');
+  location.replace('#/recipe/' + encodeURIComponent(saved.id));
+}
+
+// ---------- План на тиждень ----------
+const WD_SHORT = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+
+function weekLabel(start) {
+  const a = keyToDate(start), b = keyToDate(plan.shift(start, 6));
+  return a.getMonth() === b.getMonth()
+    ? `${a.getDate()}–${b.getDate()} ${MONTHS[b.getMonth()]}`
+    : `${a.getDate()} ${MONTHS[a.getMonth()]} – ${b.getDate()} ${MONTHS[b.getMonth()]}`;
+}
+
+function viewPlan() {
+  const today = dateKey();
+  if (!state.planWeek) state.planWeek = plan.weekStart(today);
+  const days = plan.weekDays(state.planWeek);
+  const goal = settings().goal.kcal;
+  const any = days.some(d => plan.dayItems(d).length);
+  const cards = days.map(d => {
+    const items = plan.dayItems(d).slice().sort((a, b) => MEALS.findIndex(m => m.key === a.meal) - MEALS.findIndex(m => m.key === b.meal));
+    const kcal = Math.round(plan.dayKcal(d));
+    const past = d < today;
+    return `<section class="card plan-day ${d === today ? 'is-today' : ''} ${past ? 'is-past' : ''}">
+      <div class="meal-head">
+        <div class="meal-title-wrap">
+          <h2 class="meal-title">${d === today ? 'Сьогодні' : WEEKDAYS[keyToDate(d).getDay()]}<span class="muted small b"> · ${keyToDate(d).getDate()} ${MONTHS[keyToDate(d).getMonth()]}</span></h2>
+          ${items.length ? `<div class="muted small b">${kcal} з ${goal} ккал</div>` : '<div class="muted small">Нічого не заплановано</div>'}
+        </div>
+        <a class="round-btn accent" href="#/recipes?pick=${d}" aria-label="Додати страву на ${esc(fullDate(d))}">${ICON.plus}</a>
+      </div>
+      ${items.length ? `<div class="entries">${items.map(it => {
+        const r = recipes.byId(it.rid);
+        const k = r ? Math.round(recipes.nutrition(r).per.kcal * it.srv) : 0;
+        return `<button class="entry" data-act="plan-item" data-d="${d}" data-id="${esc(it.id)}">
+          <span class="entry-name">${it.logged ? '✓ ' : ''}${esc(r ? r.name : it.name)}</span>
+          <span class="entry-meta">${mealOf(it.meal).title} · ${fmt(it.srv)} порц.${r ? ` · ${k} ккал` : ''}</span>
+        </button>`;
+      }).join('')}</div>` : ''}
+    </section>`;
+  }).join('');
+  return `
+  <main class="screen with-tabs">
+    <header class="top">
+      <div>
+        <div class="day-nav">
+          <button class="icon-btn small-btn" data-act="week" data-d="-7" aria-label="Попередній тиждень">${ICON.prev}</button>
+          <button class="day-label" data-act="week-today">${weekLabel(state.planWeek)}</button>
+          <button class="icon-btn small-btn" data-act="week" data-d="7" aria-label="Наступний тиждень">${ICON.next}</button>
+        </div>
+        <h1>План на тиждень</h1>
+      </div>
+    </header>
+    <a class="card pantry-card" href="#/shop">
+      <span><b>🛒 Список покупок</b><br><span class="muted small b">${any ? 'Усе для страв цього тижня' : 'Зʼявиться, коли додаси страви в план'}</span></span>
+      ${ICON.next}
+    </a>
+    ${any ? '' : '<div class="muted small center">Натисни «+» біля дня і вибери рецепт. Або відкрий будь-який рецепт → «Додати в план».</div>'}
+    ${cards}
+  </main>
+  ${tabBar('plan')}`;
+}
+
+// Шторка: додати рецепт у план
+function openPlanSheet({ rid, date, meal, srv }) {
+  const r = recipes.byId(rid);
+  if (!r) return;
+  const today = dateKey();
+  let days = Array.from({ length: 7 }, (_, i) => shiftKey(today, i));
+  if (date && !days.includes(date)) days = [date, ...days.slice(0, 6)];
+  const sel = date || today;
+  const root = $('#sheet');
+  root.innerHTML = `
+    <div class="backdrop" data-act="close-sheet"></div>
+    <form class="sheet" role="dialog" aria-modal="true" aria-label="Додати в план" data-form="plan-add" data-rid="${esc(rid)}">
+      <div class="handle"></div>
+      <div class="sheet-head">
+        <div><h2>${esc(r.name)}</h2><div class="muted small b">${recipes.nutrition(r).per.kcal} ккал на порцію</div></div>
+        <button type="button" class="icon-btn" data-act="close-sheet" aria-label="Закрити">${ICON.close}</button>
+      </div>
+      <div class="field-label">День</div>
+      <div class="chips">
+        ${days.map(d => { const dt = keyToDate(d); return `<label class="chip-radio"><input type="radio" name="d" value="${d}" ${d === sel ? 'checked' : ''}><span>${d === today ? 'Сьогодні' : `${WD_SHORT[dt.getDay()]} ${dt.getDate()}`}</span></label>`; }).join('')}
+      </div>
+      <div class="field-label">Прийом їжі</div>
+      <div class="chips">
+        ${MEALS.map(m => `<label class="chip-radio"><input type="radio" name="meal" value="${m.key}" ${meal === m.key ? 'checked' : ''}><span>${m.title}</span></label>`).join('')}
+      </div>
+      <div class="field-label">Порцій</div>
+      <div class="stepper">
+        <button type="button" class="step" data-act="pa-step" data-d="-1" aria-label="Менше">−</button>
+        <input name="srv" id="pa-srv" inputmode="decimal" value="${fmt(srv || 1)}" aria-label="Порцій">
+        <button type="button" class="step" data-act="pa-step" data-d="1" aria-label="Більше">+</button>
+      </div>
+      <button class="main-btn" type="submit">Додати в план</button>
+    </form>`;
+  openRoot(root);
+}
+
+function submitPlanAdd(form) {
+  const r = recipes.byId(form.dataset.rid);
+  const d = form.querySelector('input[name=d]:checked');
+  const m = form.querySelector('input[name=meal]:checked');
+  const srv = parseNum(form.srv.value);
+  if (!r || !d || !m) return toast('Вибери день і прийом їжі');
+  if (!(srv > 0)) return toast('Вкажи кількість порцій');
+  plan.add(d.value, { rid: r.id, name: r.name, meal: m.value, srv });
+  closeSheet();
+  state.planWeek = plan.weekStart(d.value);
+  toast(`Додано в план: ${dayLabel(d.value).toLowerCase()}`);
+  if (currentRoute().params.get('pick')) location.hash = '#/plan';
+}
+
+// Шторка: дії із запланованою стравою
+function openPlanItemSheet(d, id) {
+  const it = plan.find(d, id);
+  if (!it) return;
+  const r = recipes.byId(it.rid);
+  const root = $('#sheet');
+  root.innerHTML = `
+    <div class="backdrop" data-act="close-sheet"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(it.name)}">
+      <div class="handle"></div>
+      <div class="sheet-head">
+        <div><h2>${esc(r ? r.name : it.name)}</h2>
+        <div class="muted small b">${esc(fullDate(d))} · ${mealOf(it.meal).title}${r ? ` · ${Math.round(recipes.nutrition(r).per.kcal * it.srv)} ккал` : ''}</div></div>
+        <button class="icon-btn" data-act="close-sheet" aria-label="Закрити">${ICON.close}</button>
+      </div>
+      ${r ? `<div class="stepper">
+        <button class="step" data-act="pi-step" data-d="-1" data-day="${d}" data-id="${esc(id)}" aria-label="Менше">−</button>
+        <input id="pi-srv" value="${fmt(it.srv)} порц." readonly aria-label="Порцій">
+        <button class="step" data-act="pi-step" data-d="1" data-day="${d}" data-id="${esc(id)}" aria-label="Більше">+</button>
+      </div>
+      <button class="main-btn" data-act="pi-log" data-day="${d}" data-id="${esc(id)}">${it.logged ? 'Записати в щоденник ще раз' : 'Зʼїла — записати в щоденник'}</button>
+      <a class="main-btn soft-bg" href="#/recipe/${encodeURIComponent(r.id)}" data-act="close-sheet-link">Відкрити рецепт</a>` : '<div class="muted">Цей рецепт видалено.</div>'}
+      <button class="text-btn danger" data-act="pi-del" data-day="${d}" data-id="${esc(id)}">Прибрати з плану</button>
+    </div>`;
+  openRoot(root);
+}
+
+// ---------- Список покупок ----------
+function viewShop() {
+  if (!state.planWeek) state.planWeek = plan.weekStart(dateKey());
+  return `
+  <main class="screen">
+    <header class="top-bar">
+      <a class="icon-btn" href="#/plan" aria-label="Назад">${ICON.back}</a>
+      <div><h1>Список покупок</h1><div class="muted small b">${weekLabel(state.planWeek)}</div></div>
+    </header>
+    <div id="shop-body">${shopBody()}</div>
+  </main>`;
+}
+
+function shopBody() {
+  const week = state.planWeek;
+  const { items, extras } = plan.shoppingList(plan.weekDays(week));
+  const st = plan.shopState(week);
+  const pantry = recipes.pantry();
+  const toBuy = items.filter(i => !pantry[i.key]);
+  const atHome = items.filter(i => pantry[i.key]);
+  const row = (i, home) => {
+    const done = !!st.done[i.key];
+    return `<button class="shop-row ${done ? 'done' : ''}" data-act="shop-toggle" data-k="${esc(i.key)}" aria-pressed="${done}">
+      <span class="check" aria-hidden="true">${done ? '✓' : ''}</span>
+      <span class="shop-name">${esc(i.key)}</span>
+      <span class="muted small b">${home ? 'є вдома · ' : ''}${plan.amountText(i)}</span>
+    </button>`;
+  };
+  const extraRows = st.extra.map(x => `<div class="shop-row-wrap">
+      <button class="shop-row ${x.done ? 'done' : ''}" data-act="shop-extra-toggle" data-id="${esc(x.id)}" aria-pressed="${!!x.done}">
+        <span class="check" aria-hidden="true">${x.done ? '✓' : ''}</span><span class="shop-name">${esc(x.text)}</span>
+      </button>
+      <button class="icon-btn tiny" data-act="shop-extra-del" data-id="${esc(x.id)}" aria-label="Видалити">${ICON.close}</button>
+    </div>`).join('');
+  const doneCount = items.filter(i => st.done[i.key]).length;
+  return `
+    ${items.length ? `<section class="card">
+      <h2 class="form-title">Купити · ${toBuy.length}</h2>
+      <div class="shop-list">${toBuy.map(i => row(i, false)).join('') || '<div class="muted small">Усе потрібне вже є вдома 🎉</div>'}</div>
+      ${atHome.length ? `<h3 class="section-title">Уже є вдома</h3><div class="shop-list">${atHome.map(i => row(i, true)).join('')}</div>` : ''}
+      ${extras.length ? `<div class="muted small shop-extras">Також знадобиться: ${esc(extras.join(', '))}</div>` : ''}
+    </section>` : `<div class="card empty-card"><div class="soon-emoji" aria-hidden="true">🛒</div>
+      <p>Список складеться сам, щойно ти додаси страви в план на цей тиждень.</p>
+      <a class="main-btn" href="#/plan">До плану</a></div>`}
+    <section class="card form">
+      <h2 class="form-title">Своє</h2>
+      ${extraRows ? `<div class="shop-list">${extraRows}</div>` : ''}
+      <form class="shop-add" data-form="shop-add">
+        <input name="text" placeholder="Напр.: серветки, кава" autocomplete="off" aria-label="Що ще купити">
+        <button class="pill-btn accent-bg" type="submit">Додати</button>
+      </form>
+    </section>
+    ${items.length || st.extra.length ? `<button class="main-btn soft-bg" data-act="shop-share">Поділитися списком</button>` : ''}
+    ${doneCount ? `<button class="main-btn soft-bg" data-act="shop-to-pantry">Куплене (${doneCount}) → у «Що є вдома»</button>` : ''}`;
+}
+
+function refreshShop() { const b = $('#shop-body'); if (b) b.innerHTML = shopBody(); }
+
+async function shareShop() {
+  const week = state.planWeek;
+  const { items } = plan.shoppingList(plan.weekDays(week));
+  const st = plan.shopState(week);
+  const pantry = recipes.pantry();
+  const lines = items.filter(i => !pantry[i.key] && !st.done[i.key]).map(i => `• ${i.key} — ${plan.amountText(i)}`);
+  st.extra.filter(x => !x.done).forEach(x => lines.push(`• ${x.text}`));
+  const text = `Список покупок (${weekLabel(week)}):\n${lines.join('\n')}`;
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('Список скопійовано'); }
+  catch (e) { toast('Не вдалося поділитися'); }
+}
+
 // ---------- Заглушки наступних етапів ----------
 function viewSoon(what) {
   const txt = {
@@ -1137,6 +1660,13 @@ function render() {
   else if (r.name === 'settings') app.innerHTML = viewSettings();
   else if (r.name === 'goal') app.innerHTML = viewGoal();
   else if (r.name === 'weight') app.innerHTML = viewWeight();
+  else if (r.name === 'recipes') app.innerHTML = viewRecipes(r.params);
+  else if (r.name === 'pantry') app.innerHTML = viewPantry(r.params);
+  else if (r.name === 'recipe') app.innerHTML = viewRecipe(r.arg);
+  else if (r.name === 'recipe-new') app.innerHTML = viewRecipeForm(null);
+  else if (r.name === 'recipe-edit') app.innerHTML = viewRecipeForm(r.arg);
+  else if (r.name === 'plan') app.innerHTML = viewPlan();
+  else if (r.name === 'shop') app.innerHTML = viewShop();
   else if (r.name === 'soon') app.innerHTML = viewSoon(r.arg);
   else app.innerHTML = viewToday();
   window.scrollTo(0, scrollY);
@@ -1240,6 +1770,103 @@ const actions = {
     const form = $('form[data-form=food]');
     if (form) form.requestSubmit();
   },
+  'back': () => {
+    const r = currentRoute().name;
+    if (history.length > 1) history.back();
+    else location.hash = r === 'recipe-new' || r === 'recipe-edit' || r === 'recipe' ? '#/recipes' : '#/';
+  },
+  'r-tab': el => { state.rTab = el.dataset.tab; render(); },
+  'r-cat': el => { state.rCat = el.dataset.cat; render(); },
+  'pantry-toggle': el => { recipes.togglePantry(el.dataset.k); $('#p-body').innerHTML = pantryBody(); },
+  'pantry-clear': () => {
+    if (!confirm('Зняти всі позначки «є вдома»?')) return;
+    recipes.clearPantry(); $('#p-body').innerHTML = pantryBody();
+  },
+  'recipe-diary': el => {
+    const r = recipes.byId(el.dataset.rid);
+    if (r) openSheet({ food: recipes.asFood(r), meal: recipes.mealFor(r, mealByTime()) });
+  },
+  'recipe-delete': el => {
+    if (!confirm('Видалити цей рецепт? Записи в щоденнику залишаться.')) return;
+    recipes.deleteMy(el.dataset.rid);
+    toast('Рецепт видалено');
+    location.replace('#/recipes');
+  },
+  'recipe-plan': el => {
+    const r = recipes.byId(el.dataset.rid);
+    if (r) openPlanSheet({ rid: r.id, date: dateKey(), meal: recipes.mealFor(r, mealByTime()), srv: 1 });
+  },
+  'plan-pick': el => {
+    const r = recipes.byId(el.dataset.rid);
+    const pick = currentRoute().params.get('pick');
+    if (r) openPlanSheet({ rid: r.id, date: pick, meal: recipes.mealFor(r, 'lunch'), srv: 1 });
+  },
+  'week': el => { state.planWeek = plan.shift(state.planWeek, Number(el.dataset.d)); render(); },
+  'week-today': () => { state.planWeek = plan.weekStart(dateKey()); render(); },
+  'plan-item': el => openPlanItemSheet(el.dataset.d, el.dataset.id),
+  'pa-step': el => {
+    const inp = $('#pa-srv');
+    inp.value = fmt(Math.max(0.5, foods.round1((parseNum(inp.value) || 1) + Number(el.dataset.d) * 0.5)));
+  },
+  'pi-step': el => {
+    const it = plan.find(el.dataset.day, el.dataset.id);
+    if (!it) return;
+    const srv = Math.max(0.5, foods.round1(it.srv + Number(el.dataset.d) * 0.5));
+    plan.update(el.dataset.day, it.id, { srv });
+    render(); openPlanItemSheet(el.dataset.day, it.id);
+  },
+  'pi-log': el => {
+    const d = el.dataset.day;
+    const it = plan.find(d, el.dataset.id);
+    const r = it && recipes.byId(it.rid);
+    if (!r) return;
+    const entry = addEntry(recipes.asFood(r), it.srv, 'srv', it.meal, d);
+    plan.update(d, it.id, { logged: true });
+    closeSheet(); render();
+    toast(`Записано: ${r.name} · ${entry.kcal} ккал`, () => { removeEntry(entry.id, d); plan.update(d, it.id, { logged: !!it.logged }); render(); });
+  },
+  'pi-del': el => {
+    const d = el.dataset.day;
+    const it = plan.find(d, el.dataset.id);
+    if (!it) return;
+    plan.remove(d, it.id);
+    closeSheet(); render();
+    toast('Прибрано з плану', () => { const p = { ...plan.plan() }; p[d] = [...(p[d] || []), it]; store.set('plan', p); render(); });
+  },
+  'shop-toggle': el => {
+    const st = plan.shopState(state.planWeek);
+    const done = { ...st.done };
+    if (done[el.dataset.k]) delete done[el.dataset.k]; else done[el.dataset.k] = 1;
+    plan.setShopState(state.planWeek, { ...st, done });
+    refreshShop();
+  },
+  'shop-extra-toggle': el => {
+    const st = plan.shopState(state.planWeek);
+    plan.setShopState(state.planWeek, { ...st, extra: st.extra.map(x => x.id === el.dataset.id ? { ...x, done: !x.done } : x) });
+    refreshShop();
+  },
+  'shop-extra-del': el => {
+    const st = plan.shopState(state.planWeek);
+    plan.setShopState(state.planWeek, { ...st, extra: st.extra.filter(x => x.id !== el.dataset.id) });
+    refreshShop();
+  },
+  'shop-share': () => shareShop(),
+  'shop-to-pantry': () => {
+    const st = plan.shopState(state.planWeek);
+    const keys = Object.keys(st.done);
+    recipes.addPantry(keys);
+    plan.setShopState(state.planWeek, { ...st, done: {} });
+    refreshShop();
+    toast(`Додано в «Що є вдома»: ${keys.length}`);
+  },
+  'rd-ing-add': el => addRecipeIng(el.dataset.fid),
+  'rd-ing-del': el => {
+    const form = $('form[data-form=recipe]');
+    if (form) readRecipeForm(form);
+    state.rdraft.ings.splice(Number(el.dataset.i), 1);
+    refreshRecipeForm(); saveRecipeDraft();
+  },
+  'rdraft-clear': () => { store.del('recipeDraft'); render(); },
   'cloud-sync': () => { cloud.syncNow(); },
   'cloud-signout': async () => {
     if (!confirm('Вийти з акаунта? Дані залишаться на цьому телефоні, але перестануть зберігатись у хмару.')) return;
@@ -1281,6 +1908,16 @@ document.addEventListener('submit', e => {
   const kind = form.dataset.form;
   if (kind === 'food') submitFood(form);
   else if (kind === 'settings') submitSettings(form);
+  else if (kind === 'recipe') submitRecipe(form);
+  else if (kind === 'plan-add') submitPlanAdd(form);
+  else if (kind === 'shop-add') {
+    const text = form.text.value.trim();
+    if (!text) return;
+    const st = plan.shopState(state.planWeek);
+    plan.setShopState(state.planWeek, { ...st, extra: [...st.extra, { id: uid(), text, done: false }] });
+    refreshShop();
+    const inp = $('form[data-form=shop-add] input'); if (inp) inp.focus();
+  }
   else if (kind === 'cloud') submitCloud(form, e.submitter && e.submitter.value === 'up' ? 'up' : 'in');
   else if (kind === 'goal') {
     const p = readGoalForm(form);
@@ -1317,6 +1954,19 @@ document.addEventListener('input', e => {
     state.offFor = '';
     refreshAddBody();
     scheduleOffSearch();
+  } else if (t.id === 'rq') {
+    state.rQuery = t.value;
+    refreshRecipesBody();
+  } else if (t.id === 'pq') {
+    state.pQuery = t.value;
+    $('#p-body').innerHTML = pantryBody();
+  } else if (t.id === 'riq') {
+    state.riQuery = t.value;
+    riResults();
+  } else if (t.closest('form[data-form=recipe]')) {
+    readRecipeForm(t.closest('form[data-form=recipe]'));
+    if (t.classList.contains('rd-g') || t.name === 'srv') { const b = $('#rd-nutr'); if (b) b.innerHTML = recipeFormNutr(); }
+    saveRecipeDraft();
   } else if (t.closest('form[data-form=food]')) {
     saveFoodDraft(t.closest('form[data-form=food]'));
   } else if (t.id === 'qty' && state.sheet) {
@@ -1339,6 +1989,7 @@ document.addEventListener('change', e => {
   if (t.dataset.actChange === 'import' && t.files[0]) importBackup(t.files[0]);
   if (t.dataset.actChange === 'photo' && t.files[0]) { scanPhoto(t.files[0], currentRoute().arg || mealByTime()); t.value = ''; }
   if (t.closest('form[data-form=food]') && t.type === 'radio') saveFoodDraft(t.closest('form[data-form=food]'));
+  if (t.closest('form[data-form=recipe]') && t.type === 'radio') { readRecipeForm(t.closest('form[data-form=recipe]')); saveRecipeDraft(); }
 });
 
 document.addEventListener('pointerdown', e => { if (e.target.closest('#wchart')) chartHover(e.clientX); });
@@ -1351,6 +2002,12 @@ document.addEventListener('keydown', e => {
     if (state.query.trim().length >= 2) runOffSearch(state.query.trim());
   }
   if (e.key === 'Enter' && e.target.id === 'qty') { e.preventDefault(); saveSheet(); }
+  if (e.key === 'Enter' && (e.target.id === 'rq' || e.target.id === 'pq')) { e.preventDefault(); e.target.blur(); }
+  if (e.key === 'Enter' && e.target.id === 'riq') {
+    e.preventDefault();
+    const first = $('#ri-res [data-act=rd-ing-add]');
+    if (first) addRecipeIng(first.dataset.fid);
+  }
 });
 
 // ---------- Резервна копія ----------
@@ -1457,7 +2114,7 @@ async function refreshApp() {
     // Прийшли нові дані з хмари: оновлюємо екран, якщо Соня зараз нічого не заповнює.
     onRemoteChange: () => {
       const name = currentRoute().name;
-      if (state.sheet || state.formDirty || name === 'scan' || name === 'food' || name === 'goal') return;
+      if (state.sheet || state.formDirty || ['scan', 'food', 'goal', 'recipe-new', 'recipe-edit'].includes(name)) return;
       if (name === 'settings') { refreshCloudCard(); return; }
       render();
     },
